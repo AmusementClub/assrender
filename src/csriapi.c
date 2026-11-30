@@ -123,16 +123,14 @@ CSRIAPI int csri_request_fmt(csri_inst *inst, const struct csri_fmt *fmt)
     inst->width = fmt->width;
     inst->height = fmt->height;
 
-    FillMatrix(&inst->ud->mx, MATRIX_NONE);
-
     ass_set_frame_size(inst->ud->ass_renderer, inst->width, inst->height);
     if (inst->set_default_storage_size)
         ass_set_storage_size(inst->ud->ass_renderer, inst->width, inst->height);
 
     const int bits_per_pixel = 8;
+    FillMatrix(&inst->ud->mx, MATRIX_NONE, bits_per_pixel);
     // sub_img stores four separate 8-bit planes; pixelsize is bytes per plane sample.
     const int pixelsize = 1;
-    const int rgb_fullscale = false;
     const int greyscale = false;
 
     const int buffersize = inst->width * inst->height * pixelsize;
@@ -146,7 +144,6 @@ CSRIAPI int csri_request_fmt(csri_inst *inst, const struct csri_fmt *fmt)
 
     inst->ud->bits_per_pixel = bits_per_pixel;
     inst->ud->pixelsize = pixelsize;
-    inst->ud->rgb_fullscale = rgb_fullscale;
     inst->ud->greyscale = greyscale;
 
     return 0;
@@ -177,7 +174,7 @@ CSRIAPI void csri_render(csri_inst *inst, struct csri_frame *frame, double time)
         
         if (changed) {
             memset(inst->ud->sub_img[0], 0x00, height * width * inst->ud->pixelsize);
-            inst->ud->f_make_sub_img(img, inst->ud->sub_img, width, inst->ud->bits_per_pixel, inst->ud->rgb_fullscale, &inst->ud->mx);
+            inst->ud->f_make_sub_img(img, inst->ud->sub_img, width, inst->ud->bits_per_pixel, &inst->ud->mx);
         }
 
         inst->ud->apply(inst->ud->sub_img, data, pitch, width, height);

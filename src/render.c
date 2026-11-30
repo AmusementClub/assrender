@@ -3,7 +3,7 @@
 // Kg is not parameter, calculated from Kr and Kb
 static void BuildMatrix(ConversionMatrix* matrix, double Kr, double Kb, int shift, int full_scale, int bits_per_pixel)
 {
-  int Sy, Suv, Oy;
+  int Sy, Oy;
 
   // for 8-16 bits
   Oy = full_scale ? 0 : (16 << (bits_per_pixel - 8));
@@ -15,13 +15,14 @@ static void BuildMatrix(ConversionMatrix* matrix, double Kr, double Kb, int shif
 
   const int cmin = full_scale ? 0 : (16 << (bits_per_pixel - 8));
   const int cmax = full_scale ? max_pixel_value : (240 << (bits_per_pixel - 8));
-  Suv = (cmax - cmin) / 2;
+  // Keep the historical integer chroma excursion for 8-bit conversion.
+  const double Suv = bits_per_pixel == 8 ? (cmax - cmin) / 2 : (cmax - cmin) * 0.5;
 
   const double mulfac = (double)(1ULL << shift); // integer aritmetic precision scale
 
   const double Kg = 1. - Kr - Kb;
 
-  const int Srgb = (1 << bits_per_pixel) - 1;
+  const int Srgb = 255; // libass supplies 8-bit RGB at every output depth.
   matrix->y_b = (int)(Sy * Kb * mulfac / Srgb + 0.5); //B
   matrix->y_g = (int)(Sy * Kg * mulfac / Srgb + 0.5); //G
   matrix->y_r = (int)(Sy * Kr * mulfac / Srgb + 0.5); //R
@@ -32,18 +33,16 @@ static void BuildMatrix(ConversionMatrix* matrix, double Kr, double Kb, int shif
   matrix->v_g = (int)(Suv * Kg / (Kr - 1) * mulfac / Srgb + 0.5);
   matrix->v_r = (int)(Suv * mulfac / Srgb + 0.5);
   matrix->offset_y = Oy;
-  matrix->valid = true;
 }
 
-void FillMatrix(ConversionMatrix* matrix, matrix_type mt)
+void FillMatrix(ConversionMatrix* matrix, matrix_type mt, int bits_per_pixel)
 {
-  const int bits_per_pixel = 8;
   const int bitshift = 16; // for integer arithmetic
-  matrix->valid = true;
+  matrix->bits = bits_per_pixel;
 
   switch (mt) {
   case MATRIX_NONE:
-    matrix->valid = false;
+    matrix->bits = 0;
     break;
   case MATRIX_BT601:
     BuildMatrix(matrix, 0.299,  /* 0.587  */ 0.114, bitshift, false, bits_per_pixel); // false: limited range
@@ -76,27 +75,40 @@ void FillMatrix(ConversionMatrix* matrix, matrix_type mt)
     BuildMatrix(matrix, 0.212, /* 0.701 */ 0.087, bitshift, true, bits_per_pixel); //  true: full scale
     break;
   default:
-    matrix->valid = false;
+    matrix->bits = 0;
   }
 }
 
-inline void col2rgb(uint32_t* c, uint8_t* r, uint8_t* g, uint8_t* b)
+static int chroma_sample(int64_t value, int midpoint)
 {
-  *r = _r(*c);
-  *g = _g(*c);
-  *b = _b(*c);
+    int sample = (int)div65536(value) + midpoint;
+    int maximum = 2 * midpoint - 1;
+    return sample > maximum ? maximum : sample;
 }
 
-inline void col2yuv(uint32_t* c, uint8_t* y, uint8_t* u, uint8_t* v, ConversionMatrix* m)
+static void subtitle_color(uint32_t color, const ConversionMatrix *m, int bits, int *c1, int *c2, int *c3)
 {
-  *y = div65536(m->y_r * _r(*c) + m->y_g * _g(*c) + m->y_b * _b(*c)) + m->offset_y;
-  *u = div65536(m->u_r * _r(*c) + m->u_g * _g(*c) + m->u_b * _b(*c)) + 128;
-  *v = div65536(m->v_r * _r(*c) + m->v_g * _g(*c) + m->v_b * _b(*c)) + 128;
+    // A 16-bit luma times the fixed-point scale can exceed signed 32-bit arithmetic.
+    const int64_t r = _r(color), g = _g(color), b = _b(color);
+    if (!m->bits) {
+        int maximum = (1 << bits) - 1;
+        *c1 = (int)div255(r * maximum);
+        *c2 = (int)div255(g * maximum);
+        *c3 = (int)div255(b * maximum);
+        return;
+    }
+
+    int midpoint = 1 << (m->bits - 1);
+    int scale = 1 << (bits - m->bits);
+    *c1 = ((int)div65536(m->y_r * r + m->y_g * g + m->y_b * b) + m->offset_y) * scale;
+    *c2 = chroma_sample(m->u_r * r + m->u_g * g + m->u_b * b, midpoint) * scale;
+    *c3 = chroma_sample(m->v_r * r + m->v_g * g + m->v_b * b, midpoint) * scale;
 }
 
-void make_sub_img(ASS_Image* img, uint8_t** sub_img, uint32_t width, int bits_per_pixel, int rgb, ConversionMatrix* mx)
+void make_sub_img(ASS_Image* img, uint8_t** sub_img, uint32_t width, int bits_per_pixel, const ConversionMatrix* mx)
 {
-    uint8_t c1, c2, c3, a, a1;
+    int c1, c2, c3;
+    uint8_t a, a1;
     uint8_t* src;
     uint8_t* dstC1, * dstC2, * dstC3, * dstA;
     uint32_t dsta;
@@ -108,11 +120,7 @@ void make_sub_img(ASS_Image* img, uint8_t** sub_img, uint32_t width, int bits_pe
             continue;
         }
 
-        // color comes always in 8 bits
-        if(mx->valid)
-          col2yuv(&img->color, &c1, &c2, &c3, mx);
-        else
-          col2rgb(&img->color, &c1, &c2, &c3);
+        subtitle_color(img->color, mx, bits_per_pixel, &c1, &c2, &c3);
         a1 = 255 - _a(img->color); // transparency
 
         src = img->bitmap;
@@ -151,11 +159,9 @@ void make_sub_img(ASS_Image* img, uint8_t** sub_img, uint32_t width, int bits_pe
     }
 }
 
-void make_sub_img16(ASS_Image* img, uint8_t** sub_img0, uint32_t width, int bits_per_pixel, int rgb, ConversionMatrix *mx)
+void make_sub_img16(ASS_Image* img, uint8_t** sub_img0, uint32_t width, int bits_per_pixel, const ConversionMatrix *mx)
 {
   uint16_t** sub_img = (uint16_t**)sub_img0;
-
-  uint8_t c1_8, c2_8, c3_8;
 
   int c1, c2, c3;
   int a1, a;
@@ -171,25 +177,8 @@ void make_sub_img16(ASS_Image* img, uint8_t** sub_img0, uint32_t width, int bits
       continue;
     }
 
-    // color comes always in 8 bits
-    if (mx->valid)
-      col2yuv(&img->color, &c1_8, &c2_8, &c3_8, mx);
-    else
-      col2rgb(&img->color, &c1_8, &c2_8, &c3_8);
+    subtitle_color(img->color, mx, bits_per_pixel, &c1, &c2, &c3);
     a1 = 255 - _a(img->color); // transparency, always 0..255
-    if (rgb) {
-      const int max_pixel_value = (1 << bits_per_pixel) - 1;
-      // rgb needs full scale stretch 8->N bits
-      c1 = (int)(c1_8 * max_pixel_value / 255.0f + 0.5f);
-      c2 = (int)(c2_8 * max_pixel_value / 255.0f + 0.5f);
-      c3 = (int)(c3_8 * max_pixel_value / 255.0f + 0.5f);
-    }
-    else {
-      // YUV: bit shift
-      c1 = c1_8 << (bits_per_pixel - 8);
-      c2 = c2_8 << (bits_per_pixel - 8);
-      c3 = c3_8 << (bits_per_pixel - 8);
-    }
 
     src = img->bitmap; // always 8 bits
     // dst 1..3 is real bit depth 0 (alpha) is 8 bits
@@ -909,8 +898,39 @@ void apply_y(uint8_t** sub_img_8, uint8_t** data_8, int32_t* pitch, uint32_t wid
   }
 }
 
+matrix_type guess_matrix(const VSVideoInfo *vi, bool limited)
+{
+    if (vi->width > 1280 || vi->height > 576)
+        return limited ? MATRIX_BT709 : MATRIX_PC709;
+    return limited ? MATRIX_BT601 : MATRIX_PC601;
+}
+
+static matrix_type frame_matrix(const VSVideoInfo *vi, const VSMap *props, const VSAPI *vsapi)
+{
+    int err;
+    int64_t range = vsapi->propGetInt(props, "_ColorRange", 0, &err);
+    bool limited = !err && range == 1;
+    int64_t matrix = vsapi->propGetInt(props, "_Matrix", 0, &err);
+    if (!err) {
+        switch (matrix) {
+        case 1: // BT.709
+            return limited ? MATRIX_BT709 : MATRIX_PC709;
+        case 4: // FCC
+            return limited ? MATRIX_TVFCC : MATRIX_PCFCC;
+        case 5: // BT.470BG
+        case 6: // SMPTE 170M
+            return limited ? MATRIX_BT601 : MATRIX_PC601;
+        case 7: // SMPTE 240M
+            return limited ? MATRIX_TV240M : MATRIX_PC240M;
+        case 9: // BT.2020 non-constant luminance
+            return limited ? MATRIX_BT2020 : MATRIX_PC2020;
+        }
+    }
+    return guess_matrix(vi, limited);
+}
+
 const VSFrameRef* VS_CC assrender_get_frame_vs(int n, int activationReason, void** instanceData, void** frameData, VSFrameContext* frameCtx, VSCore* core, const VSAPI* vsapi) {
-    const VS_FilterInfo* p = *instanceData;
+    VS_FilterInfo* p = *instanceData;
     if (activationReason == arInitial) {
         vsapi->requestFrameFilter(n, p->node, frameCtx);
     }
@@ -990,9 +1010,17 @@ const VSFrameRef* VS_CC assrender_get_frame_vs(int n, int activationReason, void
             height = p->vi->height;
             width = p->vi->width;
 
+            if (p->cached_frame_matrix != MATRIX_NONE) {
+                matrix_type mt = frame_matrix(p->vi, vsapi->getFramePropsRO(dst), vsapi);
+                if (mt != p->cached_frame_matrix) {
+                    FillMatrix(&ud->mx, mt, ud->bits_per_pixel);
+                    p->cached_frame_matrix = mt;
+                    changed = 1;
+                }
+            }
             if (changed) {
                 memset(ud->sub_img[0], 0x00, height * width * ud->pixelsize);
-                ud->f_make_sub_img(img, ud->sub_img, width, ud->bits_per_pixel, ud->rgb_fullscale, &ud->mx);
+                ud->f_make_sub_img(img, ud->sub_img, width, ud->bits_per_pixel, &ud->mx);
             }
 
             ud->apply(ud->sub_img, data, pitch, width, height);

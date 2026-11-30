@@ -4,7 +4,8 @@
 // #include <fontconfig/fontconfig.h>
 #include "assrender.h"
 
-void ass_read_matrix(FILE* fh, char* csp);
+matrix_type ass_matrix(const char *colorspace, ASS_YCbCrMatrix script_matrix);
+matrix_type ass_read_legacy_matrix(FILE *fh);
 
 ASS_Track* parse_srt(FILE* fh, udata* ud, const char* srt_font);
 

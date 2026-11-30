@@ -8,9 +8,8 @@
 #define _b(c) ((((c) >> 8)  & 0xFF))
 #define _a(c) (( (c)        & 0xFF))
 
-#define div256(x)   (((x + 128)   >> 8))
 #define div65536(x) (((x + 32768) >> 16))
-#define div255(x)   ((div256(x + div256(x))))
+#define div255(x)   (((x) + 127u) / 255u)
 #define div65535(x) ((div65536(x + div65536(x))))
 
 #define blend(srcA, srcC, dstC) \
@@ -22,12 +21,13 @@
 #define scale(srcA, srcC, dstC) \
     ((srcA * srcC + (255 - srcA) * dstC))
 #define dblend(srcA, srcC, dstA, dstC, outA) \
-    (((srcA * srcC * 255 + dstA * dstC * (255 - srcA) + (outA >> 1)) / outA))
+    (((srcA * srcC * 255u + dstA * dstC * (255u - srcA) + (outA >> 1)) / outA))
 
-void FillMatrix(ConversionMatrix* matrix, matrix_type mt);
+matrix_type guess_matrix(const VSVideoInfo *vi, bool limited);
+void FillMatrix(ConversionMatrix* matrix, matrix_type mt, int bits_per_pixel);
 
-void make_sub_img(ASS_Image* img, uint8_t** sub_img, uint32_t width, int bits_per_pixel, int rgb, ConversionMatrix *mx);
-void make_sub_img16(ASS_Image* img, uint8_t** sub_img, uint32_t width, int bits_per_pixel, int rgb, ConversionMatrix* mx);
+void make_sub_img(ASS_Image* img, uint8_t** sub_img, uint32_t width, int bits_per_pixel, const ConversionMatrix *mx);
+void make_sub_img16(ASS_Image* img, uint8_t** sub_img, uint32_t width, int bits_per_pixel, const ConversionMatrix* mx);
 
 void apply_bgr_(uint8_t** sub_img, uint8_t** data, int32_t* pitch, uint32_t width, uint32_t height);
 void apply_rgba(uint8_t** sub_img, uint8_t** data, int32_t* pitch, uint32_t width, uint32_t height);

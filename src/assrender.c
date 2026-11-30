@@ -194,6 +194,7 @@ void VS_CC assrender_init_vs(VSMap* in, VSMap* out, void** instanceData, VSNode*
     const VS_FilterInfo* d = *instanceData;
     vsapi->setVideoInfo(d->vi, 1, node);
 }
+
 void VS_CC assrender_create_vs(const VSMap* in, VSMap* out, void* userData, VSCore* core, const VSAPI* vsapi) {
     VS_FilterInfo* fi = malloc(sizeof(VS_FilterInfo));
     fi->node = vsapi->propGetNode(in, "clip", 0, NULL);
@@ -227,8 +228,7 @@ void VS_CC assrender_create_vs(const VSMap* in, VSMap* out, void* userData, VSCo
     const char* colorspace = vsapi->propGetData(in, "colorspace", 0, &err);
     if (err) colorspace = "";
 
-    char* tmpcsp = calloc(1, BUFSIZ);
-    strncpy(tmpcsp, colorspace, BUFSIZ - 1);
+    matrix_type color_mt = ass_matrix(colorspace, YCBCR_DEFAULT);
 
     ASS_Hinting hinting;
     udata* data;
@@ -298,8 +298,12 @@ void VS_CC assrender_create_vs(const VSMap* in, VSMap* out, void* userData, VSCo
             char* buf = read_file_bytes(fp, &bufsize);
             if (cs == NULL) cs = detect_bom(buf, bufsize);
             ass = ass_read_memory(data->ass_library, buf, bufsize, (char*)cs);
-            fp = open_utf8_filename(f, "r");
-            ass_read_matrix(fp, tmpcsp);
+            free(buf);
+            if (ass && !*colorspace) {
+                color_mt = ass_matrix("", ass->YCbCrMatrix);
+                if (color_mt == MATRIX_NONE)
+                    color_mt = ass_read_legacy_matrix(open_utf8_filename(f, "r"));
+            }
         }
     }
     else if (!strcmp(userData, "Subtitle")){
@@ -489,59 +493,15 @@ void VS_CC assrender_create_vs(const VSMap* in, VSMap* out, void* userData, VSCo
         data->isvfr = 0;
     }
 
-    matrix_type color_mt;
+    bool use_frame_matrix = color_mt == MATRIX_FROM_FRAME;
+    if (fi->vi->format->colorFamily == cmRGB)
+        color_mt = MATRIX_NONE;
+    else if (use_frame_matrix || color_mt == MATRIX_GUESS)
+        color_mt = guess_matrix(fi->vi, false);
+    else if (color_mt == MATRIX_NONE)
+        color_mt = MATRIX_BT601;
 
-    if (fi->vi->format->colorFamily == cmRGB) {
-        color_mt = MATRIX_NONE; // no RGB->YUV conversion
-    }
-    else {
-        // .ASS "YCbCr Matrix" valid values are
-        // "none" "tv.601" "pc.601" "tv.709" "pc.709" "tv.240m" "pc.240m" "tv.fcc" "pc.fcc"
-        if (!strcasecmp(tmpcsp, "bt.709") || !strcasecmp(tmpcsp, "rec709") || !strcasecmp(tmpcsp, "tv.709")) {
-            color_mt = MATRIX_BT709;
-        }
-        else if (!strcasecmp(tmpcsp, "pc.709")) {
-            color_mt = MATRIX_PC709;
-        }
-        else if (!strcasecmp(tmpcsp, "bt.601") || !strcasecmp(tmpcsp, "rec601") || !strcasecmp(tmpcsp, "tv.601")) {
-            color_mt = MATRIX_BT601;
-        }
-        else if (!strcasecmp(tmpcsp, "pc.601")) {
-            color_mt = MATRIX_PC601;
-        }
-        else if (!strcasecmp(tmpcsp, "tv.fcc")) {
-            color_mt = MATRIX_TVFCC;
-        }
-        else if (!strcasecmp(tmpcsp, "pc.fcc")) {
-            color_mt = MATRIX_PCFCC;
-        }
-        else if (!strcasecmp(tmpcsp, "tv.240m")) {
-            color_mt = MATRIX_TV240M;
-        }
-        else if (!strcasecmp(tmpcsp, "pc.240m")) {
-            color_mt = MATRIX_PC240M;
-        }
-        else if (!strcasecmp(tmpcsp, "bt.2020") || !strcasecmp(tmpcsp, "rec2020")) {
-            color_mt = MATRIX_BT2020;
-        }
-        else if (!strcasecmp(tmpcsp, "none") || !strcasecmp(tmpcsp, "guess")) {
-            /* not yet
-            * Theoretically only for 10 and 12 bits:
-            if (fi->vi.width > 1920 || fi->vi.height > 1080)
-              color_mt = MATRIX_BT2020;
-            else
-            */
-            if (fi->vi->width > 1280 || fi->vi->height > 576)
-                color_mt = MATRIX_PC709;
-            else
-                color_mt = MATRIX_PC601;
-        }
-        else {
-            color_mt = MATRIX_BT601;
-        }
-    }
-
-    FillMatrix(&data->mx, color_mt);
+    fi->cached_frame_matrix = use_frame_matrix ? color_mt : MATRIX_NONE;
 
     const int bits_per_pixel = fi->vi->format->bitsPerSample;
     const int pixelsize = fi->vi->format->bytesPerSample;
@@ -599,7 +559,8 @@ void VS_CC assrender_create_vs(const VSMap* in, VSMap* out, void* userData, VSCo
         return;
     }
 
-    free(tmpcsp);
+    // Fixed ASS matrices retain their legacy 8-bit conversion before bit-depth expansion.
+    FillMatrix(&data->mx, color_mt, fi->cached_frame_matrix != MATRIX_NONE ? bits_per_pixel : 8);
 
     const int buffersize = fi->vi->width * fi->vi->height * pixelsize;
 
@@ -610,7 +571,6 @@ void VS_CC assrender_create_vs(const VSMap* in, VSMap* out, void* userData, VSCo
 
     data->bits_per_pixel = bits_per_pixel;
     data->pixelsize = pixelsize;
-    data->rgb_fullscale = fi->vi->format->colorFamily == cmRGB;
     data->greyscale = greyscale;
 
     fi->user_data = data;

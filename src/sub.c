@@ -1,26 +1,60 @@
 #include "sub.h"
 
-void ass_read_matrix(FILE* fh, char* csp) {
-    if (!fh)
-        return;
-
-    char buf[BUFSIZ];
-
-    while (fgets(buf, BUFSIZ - 1, fh) != NULL) {
-        if (buf[0] == 0 || buf[0] == '\n' || buf[0] == '\r')
-            continue;
-
-        if (sscanf(buf, "YCbCr Matrix: %s", csp) == 1)
-            break;
-
-        if (sscanf(buf, "Video Colorspace: %s", csp) == 1)
-          break;
-
-        if (!strcmp(buf, "[Events]"))
-            break;
+matrix_type ass_matrix(const char *colorspace, ASS_YCbCrMatrix script_matrix)
+{
+    static const struct {
+        const char *name;
+        ASS_YCbCrMatrix header;
+        matrix_type matrix;
+    } matrices[] = {
+        { "none",    YCBCR_NONE,         MATRIX_FROM_FRAME },
+        { "tv.601",  YCBCR_BT601_TV,     MATRIX_BT601 },
+        { "pc.601",  YCBCR_BT601_PC,     MATRIX_PC601 },
+        { "tv.709",  YCBCR_BT709_TV,     MATRIX_BT709 },
+        { "pc.709",  YCBCR_BT709_PC,     MATRIX_PC709 },
+        { "tv.fcc",  YCBCR_FCC_TV,       MATRIX_TVFCC },
+        { "pc.fcc",  YCBCR_FCC_PC,       MATRIX_PCFCC },
+        { "tv.240m", YCBCR_SMPTE240M_TV, MATRIX_TV240M },
+        { "pc.240m", YCBCR_SMPTE240M_PC, MATRIX_PC240M },
+    };
+    for (size_t i = 0; i < sizeof(matrices) / sizeof(matrices[0]); ++i) {
+        if (*colorspace ? !strcasecmp(colorspace, matrices[i].name) : script_matrix == matrices[i].header)
+            return matrices[i].matrix;
     }
+    if (!strcasecmp(colorspace, "bt.709") || !strcasecmp(colorspace, "rec709"))
+        return MATRIX_BT709;
+    if (!strcasecmp(colorspace, "bt.2020") || !strcasecmp(colorspace, "rec2020"))
+        return MATRIX_BT2020;
+    if (!strcasecmp(colorspace, "bt.601") || !strcasecmp(colorspace, "rec601"))
+        return MATRIX_BT601;
+    if (!strcasecmp(colorspace, "guess"))
+        return MATRIX_GUESS;
+    return MATRIX_NONE;
+}
 
+matrix_type ass_read_legacy_matrix(FILE *fh)
+{
+    if (!fh)
+        return MATRIX_NONE;
+
+    matrix_type result = MATRIX_NONE;
+    char line[BUFSIZ], name[BUFSIZ];
+    while (fgets(line, sizeof(line), fh)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (!strcasecmp(line, "[Events]"))
+            break;
+        bool primary = sscanf(line, "YCbCr Matrix: %s", name) == 1;
+        if (!primary && sscanf(line, "Video Colorspace: %s", name) != 1)
+            continue;
+        matrix_type mt = ass_matrix(name, YCBCR_DEFAULT);
+        if (mt != MATRIX_NONE) {
+            result = mt;
+            if (primary)
+                break;
+        }
+    }
     fclose(fh);
+    return result;
 }
 
 ASS_Track* parse_srt(FILE* fh, udata* ud, const char* srt_font)

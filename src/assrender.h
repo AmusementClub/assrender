@@ -25,7 +25,7 @@ typedef struct {
   int u_r, u_g, u_b;
   int v_r, v_g, v_b;
   int offset_y;
-  bool valid;
+  int bits; // YUV conversion depth, or zero for RGB.
 } ConversionMatrix;
 
 typedef enum {
@@ -39,14 +39,13 @@ typedef enum {
   MATRIX_TVFCC,
   MATRIX_PCFCC,
   MATRIX_TV240M,
-  MATRIX_PC240M
+  MATRIX_PC240M,
+  MATRIX_FROM_FRAME,
+  MATRIX_GUESS
 } matrix_type;
 
 typedef void (* fPixel)(uint8_t** sub_img, uint8_t** data, int32_t* pitch, uint32_t width, uint32_t height);
-typedef void (* fMakeSubImg)(ASS_Image* img, uint8_t** sub_img, uint32_t width, int bits_per_pixel, int rgb, ConversionMatrix* m);
-
-void col2yuv(uint32_t* c, uint8_t* y, uint8_t* u, uint8_t* v, ConversionMatrix* m);
-void col2rgb(uint32_t* c, uint8_t* r, uint8_t* g, uint8_t* b);
+typedef void (* fMakeSubImg)(ASS_Image* img, uint8_t** sub_img, uint32_t width, int bits_per_pixel, const ConversionMatrix* m);
 
 typedef struct {
     uint8_t* sub_img[4];
@@ -60,12 +59,12 @@ typedef struct {
     fMakeSubImg f_make_sub_img;
     int bits_per_pixel;
     int pixelsize;
-    int rgb_fullscale;
     int greyscale;
 } udata;
 typedef struct {
     VSNodeRef* node;
     const VSVideoInfo* vi;
+    matrix_type cached_frame_matrix; // MATRIX_NONE disables frame-property lookup for fixed conversions and RGB.
     char* prop;
     void* user_data;
 } VS_FilterInfo;

@@ -44,22 +44,13 @@ Like `sub.TextFile`, `xyvsf.TextSub`
 
 - `srt_font`: Font to use for SRT subtitles. Defaults to whatever Fontconfig chooses for “sans-serif”.
 	
-- `colorspace`: The color space of your (YUV) video. Possible values:
-  - Rec2020, BT.2020
-  - Rec709, BT.709
-  - Rec601, BT.601
-  - PC.709
-  - PC.601
-  - TV.fcc, PC.fcc
-  - TV.240m, PC.240m
-  - none, guess
- 
-  Default is to use the ASS script’s `YCbCr Matrix` or `Video Colorspace` property.
+- `colorspace` selects how subtitle RGB is converted for YUV or grayscale output. RGB output uses the subtitle RGB values directly. An explicit setting overrides the script. With an empty or omitted setting, the filter uses the ASS `YCbCr Matrix` header. If that header is missing or unrecognized, the filter uses the legacy `Video Colorspace` hint. The default is `TV.601` when neither supplies a recognized value.
 
-  Recognized .ASS properties: `TV.601`, `TV.709`, `PC.601`, `PC.709`, `TV.240m`, `PC.240m` `TV.fcc`, `PC.fcc` and `none`. 
-
-  `none` and `guess` decides upon on video resolution: width > 1280 or height > 576 → `BT.709`, else → `BT.601`.
-  When no hint found in ASS script and `colorspace` parameter is empty then the default is `BT.601`.
+  - `none` (including `YCbCr Matrix: None`) converts subtitle RGB at the destination bit depth using each frame’s `_Matrix` and `_ColorRange`. A change in either takes effect even while the same subtitle stays on screen.
+  - `_Matrix` accepts BT.709 (1), FCC (4), BT.601 (5 or 6), SMPTE 240M (7), and BT.2020 non-constant luminance (9). A missing, unspecified (2), or unsupported matrix falls back to BT.709 if the width exceeds 1280 or the height exceeds 576, and to BT.601 otherwise.
+  - `_ColorRange` selects full (0) or limited (1) range. A missing or unrecognized range falls back to full. Each fallback applies independently.
+  - `guess` always uses the resolution rule above with full range.
+  - Fixed limited-range settings are `TV.601` (`Rec601`, `BT.601`), `TV.709` (`Rec709`, `BT.709`), `TV.fcc`, `TV.240m`, and `BT.2020` (`Rec2020`). Fixed full-range settings are `PC.601`, `PC.709`, `PC.fcc`, and `PC.240m`.
 
 ### Subtitle
 
