@@ -19,7 +19,8 @@ class FrameMatrixTest(unittest.TestCase):
         else:
             cls.plugin = core.assrender
 
-    def render(self, header, properties, *, colorspace=None, size=(1920, 1080), fmt=vs.YUV420P8):
+    def render(self, header, properties, *, colorspace=None, size=(1920, 1080), fmt=vs.YUV420P8,
+               base_color=None, rectangles=((8, 8, "0000FF", 255), (64, 8, "FFFFFF", 255))):
         width, height = size
         script = rf"""[Script Info]
 ScriptType: v4.00+
@@ -31,10 +32,14 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-Dialogue: 0,0:00:00.00,0:00:10.00,Default,,0,0,0,,{{\pos(8,8)\1c&H0000FF&\p1}}m 0 0 l 32 0 32 32 0 32
-Dialogue: 0,0:00:00.00,0:00:10.00,Default,,0,0,0,,{{\pos(64,8)\1c&HFFFFFF&\p1}}m 0 0 l 32 0 32 32 0 32
 """
-        base = vs.core.std.BlankClip(width=width, height=height, format=fmt, length=1)
+        for x, y, bgr, opacity in rectangles:
+            # Clip inside the filled shape to give each edge pixel exact coverage.
+            script += ("Dialogue: 0,0:00:00.00,0:00:10.00,Default,,0,0,0,,"
+                       rf"{{\pos({x - 1},{y - 1})\clip({x},{y},{x + 32},{y + 32})"
+                       rf"\1c&H{bgr}&\1a&H{255 - opacity:02X}&\p1}}"
+                       "m 0 0 l 34 0 34 34 0 34\n")
+        base = vs.core.std.BlankClip(width=width, height=height, format=fmt, length=1, color=base_color)
         base = base.std.RemoveFrameProps(props=["_Matrix", "_ColorRange"])
         clip = vs.core.std.Splice([base.std.SetFrameProps(**props) if props else base
                                    for props in properties])
@@ -76,6 +81,40 @@ Dialogue: 0,0:00:00.00,0:00:10.00,Default,,0,0,0,,{{\pos(64,8)\1c&HFFFFFF&\p1}}m
                     decoded = rgb.get_frame(n)
                     self.assertEqual(tuple(decoded[p][20, 76] for p in range(3)), (255, 255, 255))
                     self.assertEqual(tuple(decoded[p][20, 20] for p in range(3)), (255, 0, 0))
+
+    def test_white_on_white_opacity_16bit(self):
+        white = (60160, 32768, 32768)
+        for opacity in (255, 128, 1):
+            with self.subTest(opacity=opacity):
+                clip = self.render("YCbCr Matrix: TV.709", [{}], size=(64, 64), fmt=vs.YUV420P16,
+                                   base_color=white, rectangles=[(16, 16, "FFFFFF", opacity)])
+                frame = clip.get_frame(0)
+                self.assertEqual((frame[0][32, 32], frame[1][16, 16], frame[2][16, 16]), white)
+
+    def test_subsampled_opacity_blend(self):
+        opacity = 85
+        for bits, fmt in [(16, vs.YUV420P16), (16, vs.YUV422P16), (8, vs.YUV420P8)]:
+            maximum = (1 << bits) - 1
+            # At the corner U lands on a half-integer in 4:2:2 and V does in 4:2:0.
+            base = (maximum, maximum - 4, 2)
+            # TV.709 grey 170 maps exactly to luma 16 + 219 * 170 / 255 and neutral chroma.
+            subtitle = tuple(c << (bits - 8) for c in (162, 128, 128))
+            clip = self.render("YCbCr Matrix: TV.709", [{}], size=(64, 64), fmt=fmt,
+                               base_color=base, rectangles=[(15, 15, "AAAAAA", opacity)])
+            frame = clip.get_frame(0)
+            for plane, (src, dst) in enumerate(zip(subtitle, base)):
+                sx = frame.format.subsampling_w if plane else 0
+                sy = frame.format.subsampling_h if plane else 0
+                sites = 1 << (sx + sy)
+                divisor = 255 * sites
+                # All luma sites are covered in the centre and just one at the odd corner.
+                for xy, covered in [(32, sites), (15, 1)]:
+                    with self.subTest(fmt=fmt, plane=plane, xy=xy):
+                        weight = opacity * covered
+                        total = weight * src + (divisor - weight) * dst
+                        whole, remainder = divmod(total, divisor)
+                        expected = whole + (2 * remainder >= divisor)
+                        self.assertEqual(frame[plane][xy >> sy, xy >> sx], expected)
 
     def test_independent_fallbacks(self):
         props = [{"_Matrix": 6}, {"_ColorRange": 1}, {"_Matrix": 2, "_ColorRange": 1},
