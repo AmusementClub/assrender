@@ -194,8 +194,10 @@ int init_ass(int w, int h, double scale, double line_spacing, ASS_Hinting hintin
 
     ass_renderer = ass_renderer_init(ass_library);
 
-    if (!ass_renderer)
+    if (!ass_renderer) {
+        ass_library_done(ass_library);
         return 0;
+    }
 
     ass_set_font_scale(ass_renderer, scale);
     ass_set_hinting(ass_renderer, hinting);

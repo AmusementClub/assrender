@@ -935,7 +935,7 @@ const VSFrameRef* VS_CC assrender_get_frame_vs(int n, int activationReason, void
         vsapi->requestFrameFilter(n, p->node, frameCtx);
     }
     else if (activationReason == arAllFramesReady) {
-        udata* ud = (udata*)p->user_data;
+        udata* ud = &p->user_data;
         ASS_Image* img;
 
         int64_t ts;

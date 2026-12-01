@@ -66,7 +66,7 @@ typedef struct {
     const VSVideoInfo* vi;
     matrix_type cached_frame_matrix; // MATRIX_NONE disables frame-property lookup for fixed conversions and RGB.
     char* prop;
-    void* user_data;
+    udata user_data;
 } VS_FilterInfo;
 
 #define ASSRENDER_VERSION "0.38.4"
