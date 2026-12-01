@@ -1,3 +1,4 @@
+#include <limits.h>
 #include "sub.h"
 
 matrix_type ass_matrix(const char *colorspace, ASS_YCbCrMatrix script_matrix)
@@ -57,57 +58,112 @@ matrix_type ass_read_legacy_matrix(FILE *fh)
     return result;
 }
 
+typedef struct {
+    char *data;
+    size_t length, capacity;
+} srt_buffer;
+
+static bool srt_append(srt_buffer *buf, const char *text, size_t length)
+{
+    /* libass adds a terminator to its signed int byte count. */
+    if (length >= (size_t)INT_MAX - buf->length)
+        return false;
+    size_t needed = buf->length + length + 1;
+    if (needed > buf->capacity) {
+        size_t capacity = buf->capacity <= INT_MAX / 2 ? buf->capacity * 2 : INT_MAX;
+        if (capacity < needed)
+            capacity = needed;
+        char *data = realloc(buf->data, capacity);
+        if (!data)
+            return false;
+        buf->data = data;
+        buf->capacity = capacity;
+    }
+    memcpy(buf->data + buf->length, text, length);
+    buf->length += length;
+    buf->data[buf->length] = '\0';
+    return true;
+}
+
+static bool read_srt_line(FILE *fh, srt_buffer *line)
+{
+    char chunk[BUFSIZ];
+    line->length = 0;
+    while (fgets(chunk, sizeof(chunk), fh)) {
+        size_t n = strlen(chunk);
+        bool newline = n && chunk[n - 1] == '\n';
+        if (!srt_append(line, chunk, newline ? n - 1 : n))
+            return false;
+        if (newline)
+            break;
+    }
+    if (line->length && line->data[line->length - 1] == '\r')
+        line->data[--line->length] = '\0';
+    return !ferror(fh);
+}
+
 ASS_Track* parse_srt(FILE* fh, udata* ud, const char* srt_font)
 {
     if (!fh)
         return NULL;
 
-    char l[BUFSIZ], buf[BUFSIZ];
-    int start[4], end[4], isn;
-    ASS_Track* ass = ass_new_track(ud->ass_library);
+    static const char style_prefix[] = "[V4+ Styles]\nStyle: Default,";
+    static const char style_suffix[] = ",20,&H1EFFFFFF,&H00FFFFFF,"
+        "&H29000000,&H3C000000,0,0,0,0,100,100,0,0,1,1,1.2,2,10,10,12,1\n\n[Events]\n";
+    srt_buffer record = {0}, line = {0};
+    ASS_Track *ass = ass_new_track(ud->ass_library);
+    if (!ass)
+        goto done;
+    if (!srt_append(&record, style_prefix, sizeof(style_prefix) - 1) ||
+        !srt_append(&record, srt_font, strlen(srt_font)) ||
+        !srt_append(&record, style_suffix, sizeof(style_suffix) - 1))
+        goto fail;
+    ass_process_data(ass, record.data, (int)record.length);
 
-    sprintf(buf, "[V4+ Styles]\nStyle: Default,%s,20,&H1EFFFFFF,&H00FFFFFF,"
-            "&H29000000,&H3C000000,0,0,0,0,100,100,0,0,1,1,1.2,2,10,10,"
-            "12,1\n\n[Events]\n",
-            srt_font);
-
-    ass_process_data(ass, buf, BUFSIZ - 1);
-
-    while (fgets(l, BUFSIZ - 1, fh) != NULL) {
-        if (l[0] == 0 || l[0] == '\n' || l[0] == '\r')
+    for (;;) {
+        if (!read_srt_line(fh, &line))
+            goto fail;
+        if (!line.length) {
+            if (feof(fh))
+                goto done;
             continue;
-
-        if (sscanf(l, "%d:%d:%d,%d --> %d:%d:%d,%d", &start[0], &start[1],
-                   &start[2], &start[3], &end[0], &end[1], &end[2],
-                   &end[3]) == 8) {
-            sprintf(buf, "Dialogue: 0,%d:%02d:%02d.%02d,%d:%02d:%02d.%02d,"
-                    "Default,,0,0,0,,{\\blur0.7}",
-                    start[0], start[1], start[2],
-                    (int)((double)start[3] / 10.0 + 0.5), end[0], end[1],
-                    end[2], (int)((double)end[3] / 10.0 + 0.5));
-            isn = 0;
-
-            while (fgets(l, BUFSIZ - 1, fh) != NULL) {
-                if (l[0] == 0 || l[0] == '\n' || l[0] == '\r')
-                    break;
-
-                if (l[strlen(l) - 1] == '\n' || l[strlen(l) - 1] == '\r')
-                    l[strlen(l) - 1] = 0;
-
-                if (isn) {
-                    strcat(buf, "\\N");
-                }
-
-                strncat(buf, l, BUFSIZ - 1);
-                isn = 1;
-            }
-
-            ass_process_data(ass, buf, BUFSIZ - 1);
         }
+
+        int start[4], end[4];
+        if (sscanf(line.data, "%d:%d:%d,%d --> %d:%d:%d,%d", &start[0], &start[1],
+                   &start[2], &start[3], &end[0], &end[1], &end[2], &end[3]) != 8)
+            continue;
+        char prefix[BUFSIZ];
+        int prefix_length = snprintf(prefix, sizeof(prefix),
+            "Dialogue: 0,%d:%02d:%02d.%02d,%d:%02d:%02d.%02d,Default,,0,0,0,,{\\blur0.7}",
+            start[0], start[1], start[2], (int)((double)start[3] / 10.0 + 0.5),
+            end[0], end[1], end[2], (int)((double)end[3] / 10.0 + 0.5));
+        record.length = 0;
+        if (prefix_length < 0 || (size_t)prefix_length >= sizeof(prefix) ||
+            !srt_append(&record, prefix, (size_t)prefix_length))
+            goto fail;
+
+        bool has_text = false;
+        for (;;) {
+            if (!read_srt_line(fh, &line))
+                goto fail;
+            if (!line.length)
+                break;
+            if ((has_text && !srt_append(&record, "\\N", 2)) ||
+                !srt_append(&record, line.data, line.length))
+                goto fail;
+            has_text = true;
+        }
+        ass_process_data(ass, record.data, (int)record.length);
     }
 
+fail:
+    ass_free_track(ass);
+    ass = NULL;
+done:
+    free(line.data);
+    free(record.data);
     fclose(fh);
-
     return ass;
 }
 

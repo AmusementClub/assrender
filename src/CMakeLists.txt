@@ -32,6 +32,15 @@ PKG_CHECK_MODULES(LIBASS REQUIRED libass>=0.12.0)
 target_include_directories(${PluginName} PRIVATE ${LIBASS_INCLUDE_DIRS})
 target_link_libraries(${ProjectName} ${LIBASS_LINK_LIBRARIES})
 
+if(BUILD_TESTING)
+    add_executable(test_srt ../tests/test_srt.c sub.c)
+    target_include_directories(test_srt PRIVATE . include ${LIBASS_INCLUDE_DIRS})
+    target_link_libraries(test_srt PRIVATE ${LIBASS_LINK_LIBRARIES})
+    add_test(NAME srt_lf COMMAND test_srt lf)
+    add_test(NAME srt_crlf COMMAND test_srt crlf)
+    add_test(NAME srt_buffer_boundaries COMMAND test_srt boundaries)
+endif()
+
 include(GNUInstallDirs)
 
 install(TARGETS ${ProjectName} LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/vapoursynth")

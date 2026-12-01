@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.15)
 project(assrender)
 
 include(GNUInstallDirs)
+include(CTest)
 
 if(MINGW)
     set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -static-libgcc -Wl,--add-stdcall-alias")
