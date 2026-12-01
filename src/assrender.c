@@ -318,9 +318,7 @@ void VS_CC assrender_create_vs(const VSMap* in, VSMap* out, void* userData, VSCo
 
         char **texts = calloc(ntext, sizeof(*texts));
         int *text_lengths = calloc(ntext, sizeof(*text_lengths));
-        int *startframes = calloc(ntext, sizeof(*startframes));
-        int *endframes = calloc(ntext, sizeof(*endframes));
-        if (!texts || !text_lengths || !startframes || !endframes) {
+        if (!texts || !text_lengths) {
             error = out_of_memory;
             goto clean;
         }
@@ -337,31 +335,21 @@ void VS_CC assrender_create_vs(const VSMap* in, VSMap* out, void* userData, VSCo
         const char *style = vsapi->propGetData(in, "style", 0, &err);
         if (err) style = "sans-serif,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,7,10,10,10,1";
 
-        int nstart = vsapi->propNumElements(in, "start");
-        int nend = vsapi->propNumElements(in, "end");
-        int nspan = nstart < nend ? nstart : nend;
-        if (nspan < 1) {
-            for (int i = 0; i < ntext; i++)
-                startframes[i] = 0, endframes[i] = fi->vi->numFrames;
-        }
-        else {
-            for (int i = 0; i < nspan; i++) {
-                startframes[i] = vsapi->propGetInt(in, "start", i, &err);
-                if (err) startframes[i] = 0;
-                endframes[i] = vsapi->propGetInt(in, "end", i, &err);
-                if (err) endframes[i] = fi->vi->numFrames;
-            }
-            for (int i = nspan; i < ntext; ++i) {
-                startframes[i] = startframes[nspan - 1];
-                endframes[i] = endframes[nspan - 1];
-            }
-        }
-
+        const int nstart = vsapi->propNumElements(in, "start");
+        const int nend = vsapi->propNumElements(in, "end");
+        int start_frame = 0;
+        int end_frame = fi->vi->numFrames;
         int full_dialogues_length = 0;
         for (int i = 0; i < ntext; i++) {
+            if (i < nstart && i < nend) {
+                start_frame = vsapi->propGetInt(in, "start", i, &err);
+                if (err) start_frame = 0;
+                end_frame = vsapi->propGetInt(in, "end", i, &err);
+                if (err) end_frame = fi->vi->numFrames;
+            }
             char start[BUFFER_SIZE] = { 0 }, end[BUFFER_SIZE] = { 0 };
-            if (!frameToTime(startframes[i], fi->vi->fpsNum, fi->vi->fpsDen, start, BUFFER_SIZE) ||
-                !frameToTime(endframes[i], fi->vi->fpsNum, fi->vi->fpsDen, end, BUFFER_SIZE)) {
+            if (!frameToTime(start_frame, fi->vi->fpsNum, fi->vi->fpsDen, start, BUFFER_SIZE) ||
+                !frameToTime(end_frame, fi->vi->fpsNum, fi->vi->fpsDen, end, BUFFER_SIZE)) {
                 snprintf(message, sizeof(message), "AssRender: Unable to calculate %s time", start[0] ? "end" : "start");
                 error = message;
                 goto clean;
@@ -414,8 +402,6 @@ void VS_CC assrender_create_vs(const VSMap* in, VSMap* out, void* userData, VSCo
         free(final_text);
 
     clean:
-        free(startframes);
-        free(endframes);
         free(text_lengths);
         if (texts) {
             for (int i = 0; i < ntext; i++)

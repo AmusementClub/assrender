@@ -64,9 +64,9 @@ Like `sub.Subtitle`, it can render single line or multiline subtile string inste
 
 - `style`: `text` used ASS style
 
-- `start`, `end`: Subtitle display time, start frame number and end frame’s next frame number, it will trim like `[start:end]`, default is all frames of clip.
-  - If you input list, each pair of `start` and `end` matches a `text`, and the missing `start` and `end` will be filled with the last one.
-  - You must specify both the value of `start` and `end` if use these, otherwise it will be discarded.
+- `start` and `end` give the inclusive start frame and exclusive end frame for each `text` entry.
+  - `Subtitle` pairs the two lists by index. It ignores unpaired values and any pairs left after the last text entry.
+  - If there are fewer pairs than text entries, the remaining entries reuse the last complete pair. If there is no complete pair, every entry spans the whole clip.
   - If you dont’t render multiline subtitles, `std.Loop` maybe faster.
 
 Other parameters are same as `assrender.TextSub`, but not necessarily useful, such as `srt_font`.
