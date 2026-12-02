@@ -75,10 +75,13 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "LIBASS_DEPS_PREFIX=$depsPrefix"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "available=true"
 
-      - name: install build tools
-        run: |
-          choco install ninja pkgconfiglite --no-progress -y
-          python -m pip install --disable-pip-version-check "meson==$env:MESON_VERSION"
+      - name: install Ninja
+        run: choco install ninja --no-progress -y
+
+      - name: install Meson and pkgconf
+        run: >-
+          python -m pip install --disable-pip-version-check --only-binary=:all:
+          "meson==$env:MESON_VERSION" "pkgconf==$env:PKGCONF_VERSION"
 
       - name: build and package libass
         run: |
