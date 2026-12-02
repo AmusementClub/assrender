@@ -2,6 +2,7 @@
 #include "render.h"
 #include "sub.h"
 #include "timecodes.h"
+#include <limits.h>
 
 static char* read_file_bytes(FILE* fp, size_t* bufsize)
 {
@@ -110,66 +111,61 @@ static FILE* open_utf8_filename(const char* f, const char* m)
 #endif
 }
 
-static char* strrepl(const char* in, const char* str, const char* repl)
+static const char* add_subtitle_events(const VSMap* in, const VSAPI* vsapi, VS_FilterInfo* fi)
 {
-    size_t siz;
-    char* res, * outptr;
-    const char* inptr;
-    int count = 0;
+    int ntext = vsapi->propNumElements(in, "text");
+    if (ntext < 1)
+        return "AssRender: No text to be rendered";
+    int nstart = vsapi->propNumElements(in, "start");
+    int nend = vsapi->propNumElements(in, "end");
+    int64_t start_frame = 0, end_frame = fi->vi->numFrames;
+    ASS_Track* track = fi->user_data.ass;
+    for (int i = 0; i < ntext; i++) {
+        if (i < nstart && i < nend) {
+            start_frame = vsapi->propGetInt(in, "start", i, NULL);
+            end_frame = vsapi->propGetInt(in, "end", i, NULL);
+        }
+        if (end_frame <= start_frame || end_frame <= 0 || start_frame >= fi->vi->numFrames)
+            continue;
 
-    inptr = in;
+        int64_t start, end, duration;
+        if (!frame_time_ms(fi, start_frame, &start) || !frame_time_ms(fi, end_frame, &end) ||
+            !time_interval_ms(start, end, &duration))
+            return "AssRender: subtitle time is out of range";
+        if (duration == 0)
+            continue;
 
-    while ((inptr = strstr(inptr, str))) {
-        count++;
-        inptr++;
+        // Matroska ASS packets carry their times separately from the text.
+        char prefix[64];
+        int prefix_len = snprintf(prefix, sizeof(prefix), "%d,0,Default,,0,0,0,,", i);
+        const char* text = vsapi->propGetData(in, "text", i, NULL);
+        size_t length = strlen(text);
+        for (const char* s = text; *s; s++)
+            length += *s == '\n';
+        if (length >= (size_t)INT_MAX - prefix_len)
+            return "AssRender: subtitle text is too long";
+        int packet_len = prefix_len + (int)length;
+        char* packet = malloc((size_t)packet_len + 1);
+        if (!packet)
+            return "AssRender: out of memory";
+        memcpy(packet, prefix, prefix_len);
+        char* out = packet + prefix_len;
+        for (const char* s = text; *s; s++) {
+            if (*s == '\n') {
+                *out++ = '\\';
+                *out++ = 'N';
+            } else {
+                *out++ = *s;
+            }
+        }
+        *out = '\0';
+        int previous_count = track->n_events;
+        ass_process_chunk(track, packet, packet_len, start, duration);
+        free(packet);
+        if (track->n_events == previous_count)
+            return "AssRender: unable to add subtitle event";
     }
-
-    if (count == 0)
-        return strdup(in);
-
-    siz = (strlen(in) - strlen(str) * count + strlen(repl) * count) *
-        sizeof(char) + 1;
-
-#define VSMAX(a,b) ((a) > (b) ? (a) : (b))
-    res = malloc(VSMAX(siz, strlen(in) * sizeof(char) + 1));
-#undef VSMAX
-    if (!res)
-        return NULL;
-
-    strcpy(res, in);
-
-    outptr = res;
-    inptr = in;
-
-    while ((outptr = strstr(outptr, str)) && (inptr = strstr(inptr, str))) {
-        outptr[0] = '\0';
-        strcat(outptr, repl);
-        strcat(outptr, (inptr + strlen(str)));
-
-        outptr++;
-        inptr++;
-    }
-
-    return res;
-}
-static bool frameToTime(int frame, int64_t fpsNum, int64_t fpsDen, char* str, size_t str_size)
-{
-    int64_t timeint, time_ms;
-    time_t time_secs;
-    struct tm* ti;
-    if (frame != 0 && (INT64_MAX / fpsDen) < ((int64_t)frame * 100)) {
-        //Overflow would occur
-        return false;
-    }
-    else {
-        timeint = (int64_t)frame * 100 * fpsDen / fpsNum;
-    }
-    time_secs = timeint / 100;
-    time_ms = timeint % 100;
-    ti = gmtime(&time_secs);
-    snprintf(str, str_size, "%d:%02d:%02d.%02" PRIu64, ti->tm_hour, ti->tm_min, ti->tm_sec, time_ms);
-
-    return true;
+    return NULL;
 }
 
 void VS_CC assrender_destroy_vs(void* instanceData, VSCore* core, const VSAPI* vsapi) {
@@ -206,6 +202,7 @@ void VS_CC assrender_create_vs(const VSMap* in, VSMap* out, void* userData, VSCo
     fi->node = vsapi->propGetNode(in, "clip", 0, NULL);
     fi->vi = vsapi->getVideoInfo(fi->node);
     udata* data = &fi->user_data;
+    bool is_subtitle = !strcmp(userData, "Subtitle");
     const char* error = NULL;
     char message[256];
     int err = 0;
@@ -308,149 +305,40 @@ void VS_CC assrender_create_vs(const VSMap* in, VSMap* out, void* userData, VSCo
             }
         }
     }
-    else if (!strcmp(userData, "Subtitle")){
-#define BUFFER_SIZE 16
-        int ntext = vsapi->propNumElements(in, "text");
-        if (ntext < 1) {
-            error = "AssRender: No text to be rendered";
-            goto fail;
-        }
-
-        char **texts = calloc(ntext, sizeof(*texts));
-        int *text_lengths = calloc(ntext, sizeof(*text_lengths));
-        if (!texts || !text_lengths) {
-            error = out_of_memory;
-            goto clean;
-        }
-        for (int i = 0; i < ntext; i++) {
-            const char *text = vsapi->propGetData(in, "text", i, &err);
-            texts[i] = strrepl(err ? "" : text, "\n", "\\N");
-            if (!texts[i]) {
+    else {
+        if (!strcmp(userData, "FrameProp")) {
+            const char* prop = vsapi->propGetData(in, "prop", 0, &err);
+            fi->prop = strdup(prop ? prop : "ass");
+            if (!fi->prop) {
                 error = out_of_memory;
-                goto clean;
+                goto fail;
             }
-            text_lengths[i] = strlen(texts[i]);
         }
 
-        const char *style = vsapi->propGetData(in, "style", 0, &err);
+        const char* style = vsapi->propGetData(in, "style", 0, &err);
         if (err) style = "sans-serif,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,7,10,10,10,1";
-
-        const int nstart = vsapi->propNumElements(in, "start");
-        const int nend = vsapi->propNumElements(in, "end");
-        int start_frame = 0;
-        int end_frame = fi->vi->numFrames;
-        int full_dialogues_length = 0;
-        for (int i = 0; i < ntext; i++) {
-            if (i < nstart && i < nend) {
-                start_frame = vsapi->propGetInt(in, "start", i, &err);
-                if (err) start_frame = 0;
-                end_frame = vsapi->propGetInt(in, "end", i, &err);
-                if (err) end_frame = fi->vi->numFrames;
-            }
-            char start[BUFFER_SIZE] = { 0 }, end[BUFFER_SIZE] = { 0 };
-            if (!frameToTime(start_frame, fi->vi->fpsNum, fi->vi->fpsDen, start, BUFFER_SIZE) ||
-                !frameToTime(end_frame, fi->vi->fpsNum, fi->vi->fpsDen, end, BUFFER_SIZE)) {
-                snprintf(message, sizeof(message), "AssRender: Unable to calculate %s time", start[0] ? "end" : "start");
-                error = message;
-                goto clean;
-            }
-            int dialogue_space = 32 + strlen(start) + strlen(end) + text_lengths[i];
-            char *tmp = malloc(dialogue_space);
-            if (!tmp) {
-                error = out_of_memory;
-                goto clean;
-            }
-            snprintf(tmp, dialogue_space, "Dialogue: 0,%s,%s,Default,,0,0,0,,%s\n", start, end, texts[i]);
-            free(texts[i]);
-            texts[i] = tmp;
-            text_lengths[i] = dialogue_space - 1;
-            full_dialogues_length += text_lengths[i];
-        }
-
-        char x[BUFFER_SIZE], y[BUFFER_SIZE];
-        const char *fmt = "[Script Info]\n"
+        const char* fmt = "[Script Info]\n"
             "ScriptType: v4.00+\n"
-            "PlayResX: %s\n"
-            "PlayResY: %s\n"
+            "PlayResX: %d\n"
+            "PlayResY: %d\n"
             "[V4+ Styles]\n"
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
             "Style: Default,%s\n"
             "[Events]\n"
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
-
-        snprintf(x, BUFFER_SIZE, "%d", fi->vi->width);
-        snprintf(y, BUFFER_SIZE, "%d", fi->vi->height);
-
-        size_t siz = (412 + strlen(x) + strlen(y) + strlen(style) + full_dialogues_length) * sizeof(char);
-
-        char *final_text = malloc(siz);
-        if (!final_text) {
-            error = out_of_memory;
-            goto clean;
-        }
-        snprintf(final_text, siz, fmt, x, y, style);
-
-        int pos = strlen(final_text);
-        for (int i = 0; i < ntext; i++) {
-            memcpy(final_text + pos, texts[i], text_lengths[i]);
-            pos += text_lengths[i];
-        }
-        final_text[pos] = 0;
-
-        data->ass = ass_read_memory(data->ass_library, final_text, pos, "UTF-8");
-
-        free(final_text);
-
-    clean:
-        free(text_lengths);
-        if (texts) {
-            for (int i = 0; i < ntext; i++)
-                free(texts[i]);
-            free(texts);
-        }
-        if (error)
+        int length = snprintf(NULL, 0, fmt, fi->vi->width, fi->vi->height, style);
+        if (length < 0) {
+            error = "AssRender: unable to format subtitle header";
             goto fail;
-
-    } else { // if (!strcmp(userData, "FrameProp")){
-        const char *prop = vsapi->propGetData(in, "prop", 0, &err);
-        if (!prop) prop = "ass";
-        fi->prop = strdup(prop);
-        if (!fi->prop) {
+        }
+        char* header = malloc((size_t)length + 1);
+        if (!header) {
             error = out_of_memory;
             goto fail;
         }
-
-        const char *style = vsapi->propGetData(in, "style", 0, &err);
-        if (err) style = "sans-serif,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,7,10,10,10,1";
-
-        char x[BUFFER_SIZE], y[BUFFER_SIZE];
-        const char *fmt = "[Script Info]\n"
-            "ScriptType: v4.00+\n"
-            "PlayResX: %s\n"
-            "PlayResY: %s\n"
-            "[V4+ Styles]\n"
-            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-            "Style: Default,%s\n"
-            "[Events]\n"
-            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
-
-        snprintf(x, BUFFER_SIZE, "%d", fi->vi->width);
-        snprintf(y, BUFFER_SIZE, "%d", fi->vi->height);
-
-        size_t siz = (strlen(fmt) + strlen(x) + strlen(y) + strlen(style) + 1) * sizeof(char);
-
-        char *final_text = malloc(siz);
-        if (!final_text) {
-            error = out_of_memory;
-            goto fail;
-        }
-        snprintf(final_text, siz, fmt, x, y, style);
-
-        data->ass = ass_read_memory(data->ass_library, final_text, strlen(final_text), "UTF-8");
-
-        free(final_text);
-
-#undef BUFFER_SIZE
+        snprintf(header, (size_t)length + 1, fmt, fi->vi->width, fi->vi->height, style);
+        data->ass = ass_read_memory(data->ass_library, header, length, "UTF-8");
+        free(header);
     }
 
     if (!data->ass) {
@@ -473,13 +361,19 @@ void VS_CC assrender_create_vs(const VSMap* in, VSMap* out, void* userData, VSCo
             error = message;
         } else if (ver == 1 && !parse_timecodesv1(fh, fi->vi->numFrames, data)) {
             error = "AssRender: error parsing timecodes file";
-        } else if (ver == 2 && !parse_timecodesv2(fh, fi->vi->numFrames, data)) {
-            error = "AssRender: timecodes file had less frames than expected";
+        } else if (ver == 2) {
+            error = parse_timecodesv2(fh, fi->vi, is_subtitle, data);
         }
         fclose(fh);
         if (error)
             goto fail;
         data->isvfr = 1;
+    }
+
+    if (is_subtitle) {
+        error = add_subtitle_events(in, vsapi, fi);
+        if (error)
+            goto fail;
     }
 
     bool use_frame_matrix = color_mt == MATRIX_FROM_FRAME;

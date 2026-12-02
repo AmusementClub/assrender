@@ -1,4 +1,5 @@
 #include "render.h"
+#include "timecodes.h"
 
 // Kg is not parameter, calculated from Kr and Kb
 static void BuildMatrix(ConversionMatrix* matrix, double Kr, double Kb, int shift, int full_scale, int bits_per_pixel)
@@ -941,6 +942,10 @@ const VSFrameRef* VS_CC assrender_get_frame_vs(int n, int activationReason, void
         int64_t ts;
         int changed;
 
+        if (!frame_time_ms(p, n, &ts)) {
+            vsapi->setFilterError("AssRender: frame time is out of range", frameCtx);
+            return NULL;
+        }
         const VSFrameRef* src = vsapi->getFrameFilter(n, p->node, frameCtx);
 
         if (p->prop) {
@@ -953,12 +958,10 @@ const VSFrameRef* VS_CC assrender_get_frame_vs(int n, int activationReason, void
                 int event_space = strlen(fmt) + strlen(text) + 16 + 1;
                 char *tmp = malloc(event_space);
                 snprintf(tmp, event_space, fmt, n, text);
-                int64_t ts, duration;
+                int64_t duration;
                 if (!ud->isvfr) {
-                    ts = (int64_t)n * (int64_t)1000 * (int64_t)p->vi->fpsDen / (int64_t)p->vi->fpsNum;
                     duration = 1000 * (int64_t)p->vi->fpsDen / p->vi->fpsNum;
                 } else {
-                    ts = ud->timestamp[n];
                     if (n == p->vi->numFrames - 1)
                         duration = 30; // arbitrary
                     else
@@ -971,14 +974,6 @@ const VSFrameRef* VS_CC assrender_get_frame_vs(int n, int activationReason, void
 
         VSFrameRef *dst = vsapi->copyFrame(src, core);
         vsapi->freeFrame(src);
-
-        if (!ud->isvfr) {
-            // it’s a casting party!
-            ts = (int64_t)n * (int64_t)1000 * (int64_t)p->vi->fpsDen / (int64_t)p->vi->fpsNum;
-        }
-        else {
-            ts = ud->timestamp[n];
-        }
 
         img = ass_render_frame(ud->ass_renderer, ud->ass, ts, &changed);
 

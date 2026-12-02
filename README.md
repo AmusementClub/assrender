@@ -64,7 +64,9 @@ Like `sub.Subtitle`, it can render single line or multiline subtile string inste
 
 - `style`: `text` used ASS style
 
-- `start` and `end` give the inclusive start frame and exclusive end frame for each `text` entry.
+- `start` and `end` are zero-based frame indices for each `text` entry. The subtitle is visible from `start` up to but excluding `end`.
+  - Events and frames use the same millisecond timestamps, taken from `vfr` when supplied. Frames that fall on the same millisecond share a subtitle sample.
+  - In v2 timecodes, a timestamp after the last frame sets the clip end. Without it, `Subtitle` uses the preceding frame duration, or the nominal duration for a one-frame clip. The minimum inferred duration is 1 ms, which also applies to a one-frame clip with an unknown frame rate.
   - `Subtitle` pairs the two lists by index. It ignores unpaired values and any pairs left after the last text entry.
   - If there are fewer pairs than text entries, the remaining entries reuse the last complete pair. If there is no complete pair, every entry spans the whole clip.
   - If you dont’t render multiline subtitles, `std.Loop` maybe faster.
