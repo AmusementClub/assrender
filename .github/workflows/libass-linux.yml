@@ -1,0 +1,36 @@
+name: libass Linux
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build-libass-linux-x64
+    runs-on: ubuntu-26.04
+    # The Ubuntu 26.04 SDK image includes PowerShell for the shared build script.
+    container: mcr.microsoft.com/dotnet/sdk:11.0-resolute-aot@sha256:a0a791b4c4c8256cd3dcb83006c110222cfdd806fbce556604ccf8da02b24bff
+    timeout-minutes: 30
+    steps:
+      - name: Install build tools and the test font
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential clang llvm-21-linker-tools cmake ninja-build pkg-config \
+            git curl ca-certificates python3 gperf nasm xz-utils fontconfig-config fonts-dejavu-core
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build, verify and package libass
+        run: bash .github/scripts/build-libass-linux.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: libass-linux-x64
+          path: build/libass-linux/dist/*
+          if-no-files-found: error
+          compression-level: 0

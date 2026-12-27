@@ -106,6 +106,16 @@ bin/ass.dll
 
 The **libass Windows** workflow reuses one `libass-<version>` prerelease tag per libass version. Each run keeps a separate asset named with its assrender commit and UTC build timestamp.
 
+### Standalone libass package (Linux x86-64)
+
+Run the [libass Linux workflow](.github/workflows/libass-linux.yml) manually. To build locally on Ubuntu 26.04, install PowerShell 7.4+ and the packages listed in the workflow, then run the following command from the repository root.
+
+```sh
+bash .github/scripts/build-libass-linux.sh
+```
+
+The script writes the `libass.so` and SDK package, source archive and checksums to `build/libass-linux/dist/`.
+
 ## Licenses
 For all modules: see msvc/licenses
 
