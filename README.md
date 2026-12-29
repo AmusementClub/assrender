@@ -114,7 +114,9 @@ Run the [libass Linux workflow](.github/workflows/libass-linux.yml) manually. To
 bash .github/scripts/build-libass-linux.sh
 ```
 
-The script writes the `libass.so` and SDK package, source archive and checksums to `build/libass-linux/dist/`.
+The script downloads and verifies xclang, then builds libass and its private dependencies against the bundled x86-64 Linux sysroot. It rejects `libass.so` if any required glibc symbol exceeds `GLIBC_2.17` and tests rendering with both the host glibc and the bundled glibc 2.17.
+
+The script writes the `libass.so` and SDK package, source archive and checksums to `build/libass-linux/dist/`. To relink from the source archive, extract the [xclang release](https://github.com/clice-io/xclang/releases) listed in `VERSIONS.txt`, set `XCLANG_ROOT` to its installation directory and run `bash relink-libass-linux.sh` from `relink/`.
 
 ## Licenses
 For all modules: see msvc/licenses

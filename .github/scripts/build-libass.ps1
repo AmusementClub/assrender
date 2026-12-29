@@ -68,17 +68,18 @@ function Initialize-GitSource($Name, $Project, $Tag, $Commit, $Destination) {
     }
 }
 
-function Expand-SourceArchive($Name, $Version, $Url, $Hash) {
-    $file = Join-Path $cache "$Name-$Version.tar.gz"
+function Expand-SourceArchive($Name, $Version, $Url, $Hash, $Destination = "$sources/$Name") {
+    $extension = [IO.Path]::GetExtension($Url)
+    $file = Join-Path $cache "$Name-$Version.tar$extension"
     $download = !(Test-Path -LiteralPath $file)
-    $inputFile = if ($download) { "$work/$Name.tar.gz" } else { $file }
+    $inputFile = if ($download) { "$work/$Name.tar$extension" } else { $file }
     if ($download) { curl -fLSs --retry 2 --connect-timeout 15 --max-time 180 $Url -o $inputFile }
     if ((Get-FileHash -LiteralPath $inputFile -Algorithm SHA256).Hash -ne $Hash) {
         throw "Unexpected SHA-256 for $inputFile"
     }
     if ($download) { Move-Item -LiteralPath $inputFile -Destination $file }
-    New-Item -ItemType Directory -Path "$sources/$Name" | Out-Null
-    tar xf $file --strip-components=1 -C "$sources/$Name"
+    New-Item -ItemType Directory -Path $Destination | Out-Null
+    tar xf $file --strip-components=1 -C $Destination
     "$Name.sha256=$Hash" | Add-Content -LiteralPath "$work/versions"
 }
 
@@ -129,6 +130,13 @@ if ($IsWindows) {
     if (!$PackageOutputDirectory) { $PackageOutputDirectory = "$root/dist" }
     $env:JOBS = $env:JOBS ?? '3'
     $env:LC_ALL = 'C'
+    $xclangVersion = '23.1.6.1'
+    $env:XCLANG_ROOT = "$work/xclang"
+    Expand-SourceArchive xclang $xclangVersion `
+        "https://github.com/clice-io/xclang/releases/download/$xclangVersion/xclang-$xclangVersion-x86_64-unknown-linux-gnu.tar.xz" `
+        '6d46d5fc5b56c88f2529d7318f886b3dfa790e384a8ec42dfbc33d58af10eb7e' $env:XCLANG_ROOT
+    $env:PATH = "$env:XCLANG_ROOT/bin:$env:PATH"
+    $env:AR = 'llvm-ar'
     $env:CC = 'clang'
     $env:CXX = 'clang++'
     $env:CFLAGS = "-march=x86-64 -ffile-prefix-map=$work=."

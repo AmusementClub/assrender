@@ -18,7 +18,7 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential clang llvm-21-linker-tools cmake ninja-build pkg-config \
+            binutils cmake ninja-build pkg-config \
             git curl ca-certificates python3 gperf nasm xz-utils fontconfig-config fonts-dejavu-core
 
       - uses: actions/checkout@v7

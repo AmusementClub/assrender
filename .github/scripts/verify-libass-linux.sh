@@ -28,7 +28,7 @@ if grep -Ev '^GLIBC_[0-9]+([.][0-9]+)+$' <<< "$versions"; then
     exit 1
 fi
 highest=$(tail -1 <<< "$versions")
-if ! printf '%s\n' "$highest" GLIBC_2.43 | sort -VC; then
+if ! printf '%s\n' "$highest" GLIBC_2.17 | sort -VC; then
     echo "Unsupported glibc requirement: $highest" >&2
     exit 1
 fi

@@ -7,6 +7,13 @@ repo=$4
 cd "$work"
 prefix=$work/prefix
 pkg=$work/$name
+licenses=$XCLANG_ROOT/share/licenses
+for runtime in compiler-rt libunwind; do
+    cp "$licenses/llvm-project/$runtime/LICENSE.TXT" "$pkg/LICENSES/$runtime.txt"
+done
+for file in COPYING COPYING.LIB LICENSES; do
+    cp "$licenses/glibc/$file" "$pkg/LICENSES/glibc-$file.txt"
+done
 # Copy-Item preserves upstream modes, including group-writable license files.
 chmod 0644 "$pkg"/LICENSES/*.txt
 
@@ -26,7 +33,15 @@ if grep -aFq "$work/" "$so"; then
     exit 1
 fi
 clang -std=gnu11 -Wall -Wextra -Werror -I"$pkg/include" "$repo/tests/test_libass_linux.c" -ldl -o test_libass
-(cd / && env -u LD_LIBRARY_PATH -u LD_PRELOAD "$work/test_libass" "$so" /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf)
+(
+    cd /
+    unset LD_LIBRARY_PATH LD_PRELOAD
+    test_args=("$work/test_libass" "$so" /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf)
+    "${test_args[@]}"
+    # Exercise the oldest supported libc as well as the build host's runtime.
+    runtime=$XCLANG_ROOT/x86_64-unknown-linux-gnu/lib64
+    "$runtime/ld-linux-x86-64.so.2" --library-path "$runtime" "${test_args[@]}"
+)
 
 cat > "$pkg/NOTICE.txt" <<EOF
 Portions of this software are copyright (c) $(date -u -d "@$SOURCE_DATE_EPOCH" +%Y) The FreeType Project
@@ -35,12 +50,14 @@ This library includes FriBidi $FRIBIDI_VERSION under LGPL 2.1 or later. See LICE
 Keep the matching $name-sources.tar.gz with the release. It contains the
 sources and static PIC inputs. To relink with a modified FriBidi, replace
 relink/libfribidi.a with a compatible PIC archive, then run
-bash relink-libass-linux.sh in relink/ using the recorded Clang toolchain.
+bash relink-libass-linux.sh in relink/ with XCLANG_ROOT pointing to the
+xclang distribution recorded in VERSIONS.txt.
 EOF
 {
     cat versions
+    xclang --version | sed -n '1s/^xclang /xclang=/p'
     echo "compiler=$(clang --version | head -1)"
-    echo "linker=$(ld --version | head -1)"
+    echo "linker=$(ld.lld --version | head -1)"
     echo "target=linux-x86_64,march=x86-64"
     echo 'configuration=release,libass-lto,static-pic-dependencies,nasm,fontconfig,iconv,png,zlib,no-large-tiles,no-libunibreak'
     grep -E '^(needed|max_glibc|public_symbols)=' elf.txt
