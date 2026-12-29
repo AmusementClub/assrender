@@ -22,8 +22,6 @@ jobs:
         env:
           - os: windows-latest
             identifier: win
-          # - os: macos-latest
-          #   identifier: osx
           - os: ubuntu-latest
             identifier: linux
         arch: ['x64'] # 'arm64'
